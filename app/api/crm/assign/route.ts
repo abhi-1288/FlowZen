@@ -38,6 +38,7 @@ function userSummary(user: any) {
     email: user.email || "",
     role: user.role || "",
     regionLabel: String(user.regionLabel || ""),
+    team: user.team ? String(user.team?._id ?? user.team) : "",
   };
 }
 
@@ -88,16 +89,20 @@ export async function GET(request: Request) {
   const { user, company, companyId } = context;
   const url = new URL(request.url);
   const ownRegion = effectiveRegionLabelOf(company as any, user);
-  const region = String(url.searchParams.get("region") || ownRegion);
-  const regionClause = regionApproverClause(company as any, region) || {};
+  const requestedRegionParam = String(url.searchParams.get("region") ?? ownRegion);
+  const requestedRegion = requestedRegionParam === "mine" ? ownRegion : requestedRegionParam;
+  const includeAllRegions = !requestedRegion || requestedRegion === "all";
+  const region = includeAllRegions ? "all" : requestedRegion;
+  const regionClause = includeAllRegions ? {} : regionApproverClause(company as any, region) || {};
   const scoped = { company: companyId, companyStatus: "approved", ...regionClause };
 
-  const [managers, testers, finance, hr, employees, regionUsers, teams, managedTeams, memberTeams] = await Promise.all([
+  const [managers, testers, finance, hr, employees, allMembers, regionUsers, teams, managedTeams, memberTeams] = await Promise.all([
     User.find({ ...scoped, role: "project-manager" }).sort({ name: 1 }),
     User.find({ ...scoped, role: "qa-tester" }).sort({ name: 1 }),
     User.find({ ...scoped, role: "finance" }).sort({ name: 1 }),
     User.find({ ...scoped, role: "human-resource" }).sort({ name: 1 }),
     User.find({ ...scoped, role: { $in: ["employee", "others", "warehouse"] } }).sort({ name: 1 }),
+    User.find(scoped).select("_id name email role regionLabel team").sort({ name: 1 }),
     User.find(scoped).select("_id"),
     Team.find({ company: companyId }).populate("manager", "name").populate("employees", "name email role teamStatus").sort({ name: 1 }),
     Team.find({ manager: userId }).select("_id"),
@@ -131,6 +136,9 @@ export async function GET(request: Request) {
       hr: hr.map(userSummary),
       employees: employees.map(userSummary),
     },
+    // Every approved app role for the selected region, used by CRM forms that
+    // need a region → role → member assignment chain.
+    members: allMembers.map(userSummary),
     managedTeamIds: managedTeams.map((team) => String(team._id)),
     memberTeamIds: memberTeams.map((team) => String(team._id)),
     teams: visibleTeams.map(teamSummary),

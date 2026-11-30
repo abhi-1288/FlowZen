@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { signOut, useSession } from "next-auth/react";
 import { usePathname, useRouter } from "next/navigation";
 import Image from "next/image";
@@ -7,25 +8,45 @@ import {
   LayoutDashboard, Users, Building2, Briefcase, CalendarClock, FileText,
   Headphones, BarChart3, Zap, LogOut, ChevronRight,
 } from "lucide-react";
-import { NavButton } from "@/components/profile/profile-hub/chrome";
+import { CRM_TAB_CHANGE_EVENT, parseCrmTab, pushCrmTab } from "@/lib/crm-navigation";
 
 const navItems = [
-  { href: "/crm/dashboard", label: "CRM Dashboard", icon: LayoutDashboard },
-  { href: "/crm/leads", label: "Leads", icon: Users },
-  { href: "/crm/contacts", label: "Contacts", icon: Users },
-  { href: "/crm/companies", label: "Companies", icon: Building2 },
-  { href: "/crm/deals", label: "Deals & Pipeline", icon: Briefcase },
-  { href: "/crm/activities", label: "Activities", icon: CalendarClock },
-  { href: "/crm/quotations", label: "Quotations", icon: FileText },
-  { href: "/crm/support", label: "Customer Support", icon: Headphones },
-  { href: "/crm/reports", label: "Reports", icon: BarChart3 },
-  { href: "/crm/automation", label: "Automation", icon: Zap },
+  { tab: "dashboard", label: "CRM Dashboard", icon: LayoutDashboard },
+  { tab: "leads", label: "Leads", icon: Users },
+  { tab: "contacts", label: "Contacts", icon: Users },
+  { tab: "companies", label: "Companies", icon: Building2 },
+  { tab: "deals", label: "Deals & Pipeline", icon: Briefcase },
+  { tab: "activities", label: "Activities", icon: CalendarClock },
+  { tab: "quotations", label: "Quotations", icon: FileText },
+  { tab: "support", label: "Customer Support", icon: Headphones },
+  { tab: "reports", label: "Reports", icon: BarChart3 },
+  { tab: "automation", label: "Automation", icon: Zap },
 ];
 
 export function CrmSidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const { data: session } = useSession();
+  const [activeTab, setActiveTab] = useState(() =>
+    parseCrmTab(typeof window !== "undefined" ? window.location.pathname : pathname),
+  );
+
+  // Profile-style sidebar: state and URL stay in sync without a full route
+  // remount, so clicking the same tabs repeatedly always switches the page.
+  useEffect(() => {
+    setActiveTab(parseCrmTab(pathname));
+  }, [pathname]);
+
+  useEffect(() => {
+    const syncFromLocation = () => setActiveTab(parseCrmTab(window.location.pathname));
+    const onTabChange = (event: Event) => setActiveTab((event as CustomEvent<string>).detail);
+    window.addEventListener("popstate", syncFromLocation);
+    window.addEventListener(CRM_TAB_CHANGE_EVENT, onTabChange);
+    return () => {
+      window.removeEventListener("popstate", syncFromLocation);
+      window.removeEventListener(CRM_TAB_CHANGE_EVENT, onTabChange);
+    };
+  }, []);
 
   return (
     <aside className="hidden w-72 shrink-0 border-r border-slate-200 bg-white md:flex md:flex-col dark:border-zinc-800 dark:bg-[#000000]">
@@ -46,11 +67,11 @@ export function CrmSidebar() {
       <nav className="flex-1 overflow-y-auto p-3 space-y-0.5">
         {navItems.map((item) => {
           const Icon = item.icon;
-          const active = pathname === item.href || pathname?.startsWith(item.href + "/");
+          const active = activeTab === item.tab;
           return (
             <button
-              key={item.href}
-              onClick={() => router.push(item.href)}
+              key={item.tab}
+              onClick={() => pushCrmTab(item.tab)}
               className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors ${
                 active ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
               }`}

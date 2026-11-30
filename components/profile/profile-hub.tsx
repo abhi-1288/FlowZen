@@ -1039,14 +1039,14 @@ export function ProfileHub() {
             label="Profile"
             onClick={() => setTab("profile")}
           />
-          {hasCompany ? (
+          {/* {hasCompany ? (
             <NavButton
               active={tab === "document"}
               icon={<FileText size={16} />}
               label="Document Letters"
               onClick={() => setTab("document")}
             />
-          ) : null}
+          ) : null} */}
           <NavButton
             active={tab === "timeline"}
             icon={<History size={16} />}
