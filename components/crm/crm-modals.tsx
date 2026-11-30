@@ -51,6 +51,7 @@ type AssignDirectory = {
     hr: AssignCandidate[];
     employees: AssignCandidate[];
   };
+  members?: AssignCandidate[];
   managedTeamIds: string[];
   memberTeamIds: string[];
   teams: AssignTeam[];
@@ -98,10 +99,11 @@ function RegionScope({ regions, ownRegion, region, onChange }: {
   onChange: (region: string) => void;
 }) {
   const options = Array.from(new Set([...regions, ...(ownRegion ? [ownRegion] : [])])).filter(Boolean);
+  const label = region === "all" ? "all regions" : region === "mine" ? ownRegion || "your region" : region || ownRegion || "your region";
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm dark:border-zinc-700 dark:bg-zinc-800/60">
       <span className="text-slate-600 dark:text-zinc-300">
-        Showing approved members for <strong>{region || ownRegion || "your region"}</strong>
+        Showing approved members for <strong>{label}</strong>
       </span>
       <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-zinc-300">
         Region
@@ -110,8 +112,8 @@ function RegionScope({ regions, ownRegion, region, onChange }: {
           onChange={(event) => onChange(event.target.value)}
           className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs outline-none focus:border-blue-600 dark:border-zinc-700 dark:bg-zinc-950"
         >
-          <option value={ownRegion || ""}>My region{ownRegion ? `: ${ownRegion}` : ""}</option>
-          <option value="">All regions</option>
+          <option value="mine" disabled={!ownRegion}>My region{ownRegion ? `: ${ownRegion}` : ""}</option>
+          <option value="all">All regions</option>
           {options.filter((item) => item !== ownRegion).map((item) => (
             <option key={item} value={item}>{item}</option>
           ))}
@@ -133,7 +135,7 @@ function useRegionScope() {
         if (!active) return;
         setRegions(data?.regions || []);
         setOwnRegion(data?.ownRegion || "");
-        setRegion(data?.region || data?.ownRegion || "");
+        setRegion(data?.ownRegion ? "mine" : "all");
       })
       .catch(() => {});
     return () => { active = false; };
@@ -155,7 +157,7 @@ function useDirectorySearch(role: string, query: string, region: string) {
     setSearching(true);
     const timer = setTimeout(() => {
       const params = new URLSearchParams({ role, q: trimmed });
-      if (region) params.set("region", region);
+      if (region && region !== "all" && region !== "mine") params.set("region", region);
       apiFetch<{ users: DirectoryUser[]; region?: string }>(`/api/users?${params.toString()}`, undefined, { toast: false })
         .then((data) => setResults(data.users || []))
         .catch(() => setResults([]))
@@ -246,12 +248,13 @@ export function CrmAssignModal({ collections, onClose, onAssigned }: {
   useEffect(() => {
     let active = true;
     const params = new URLSearchParams();
-    if (region) params.set("region", region);
+    const requested = region === "mine" ? ownRegion : region === "all" ? "all" : region;
+    params.set("region", requested || "all");
     apiFetch<AssignDirectory>(`/api/crm/assign?${params.toString()}`, undefined, { toast: false })
       .then((data) => { if (active) setDirectory(data); })
       .catch(() => { if (active) setDirectory(null); });
     return () => { active = false; };
-  }, [region]);
+  }, [region, ownRegion]);
 
   useEffect(() => { setRecordId(records[0] ? recordIdOf(records[0]) : ""); }, [entity, records.length]);
 
@@ -276,13 +279,21 @@ export function CrmAssignModal({ collections, onClose, onAssigned }: {
   const canManageAll = Boolean(directory?.currentUser?.isAdminOwner);
   const teams = directory?.teams || [];
 
-  const sections = [
-    { title: "Project managers", items: directory?.candidates?.managers || [] },
-    { title: "Q-A testers", items: directory?.candidates?.testers || [] },
-    { title: "Finance", items: directory?.candidates?.finance || [] },
-    { title: "HR", items: directory?.candidates?.hr || [] },
-    { title: "Employees", items: directory?.candidates?.employees || [] },
-  ].filter((section) => section.items.length > 0);
+  // Group every approved role in the selected region, including "others".
+  const sections = useMemo(() => {
+    const grouped = new Map<string, AssignCandidate[]>();
+    for (const member of directory?.members || []) {
+      const key = member.role || "others";
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key)!.push(member);
+    }
+    return Array.from(grouped.entries())
+      .map(([itemRole, items]) => ({
+        title: itemRole === "others" ? "Other role users" : roleLabel(itemRole),
+        items,
+      }))
+      .sort((a, b) => a.title.localeCompare(b.title));
+  }, [directory?.members]);
 
   return (
     <Dialog
@@ -465,6 +476,7 @@ export function CrmInviteModal({ members, teams, departments, onMembersChange, o
   const [inviteRole, setInviteRole] = useState("member");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const searchRegion = region === "mine" ? ownRegion : region;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -477,7 +489,7 @@ export function CrmInviteModal({ members, teams, departments, onMembersChange, o
       userId: selected.id,
       role: inviteRole,
       team: team || selected.team || "",
-      regionLabel: selected.regionLabel || region || ownRegion || "",
+      regionLabel: selected.regionLabel || (region === "mine" ? ownRegion : region === "all" ? "" : region) || ownRegion || "",
     };
     const result = await apiFetch<{ member: any }>("/api/crm/members", {
       method: "POST",
@@ -513,7 +525,7 @@ export function CrmInviteModal({ members, teams, departments, onMembersChange, o
             {ROLES.map((item) => <option key={item} value={item}>{roleLabel(item)}</option>)}
           </select>
         </div>
-        <MemberPicker role={role} region={region} selected={selected} onSelect={setSelected} />
+        <MemberPicker role={role} region={searchRegion} selected={selected} onSelect={setSelected} />
 
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block">

@@ -1,11 +1,13 @@
 // @ts-nocheck
 "use client";
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { useRouter, useParams } from 'next/navigation';
+import { useRouter, usePathname } from 'next/navigation';
 import { useSession } from "next-auth/react";
 import { apiFetch } from "@/lib/client-utils";
 import { emitErrorToast } from "@/lib/toast-context";
+import { CRM_TAB_CHANGE_EVENT, parseCrmTab, pushCrmTab } from "@/lib/crm-navigation";
 import { CrmAssignModal, CrmInviteModal } from "@/components/crm/crm-modals";
+import { CrmOwnerSelect } from "@/components/crm/crm-owner-select";
 import {
   LayoutDashboard, FolderKanban, Users, UserCheck, Building2, Briefcase,
   CalendarClock, FileText, Headphones, BarChart3, Zap, Settings,
@@ -99,7 +101,6 @@ function buildCrmSeries(range: string, deals: any[], customStart = "", customEnd
 const compactInr = (value: number) => `₹${new Intl.NumberFormat("en-IN", { notation: "compact", maximumFractionDigits: 1 }).format(value)}`;
 const recentCount = (records: any[], days = 7) => records.filter((row) => Date.now() - new Date(row.createdAt || 0).getTime() < days * 86400000).length;
 const STANDARD_LEAD_SOURCES = ["Website", "Referral", "LinkedIn", "Advertising", "Cold Outreach"];
-const formatRoleLabel = (role = "") => String(role).replaceAll("-", " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
 /**
  * Keeps page-local state alive across parent re-renders (for example when CRM
@@ -400,11 +401,24 @@ const PageHeader = ({ title, subtitle, breadcrumb, actions }) => (
 export function CrmShell() {
   // Navigation & Global UI State
   const router = useRouter();
-  const routeParams = useParams<{ tab?: string[] }>();
-  const routeTab = routeParams?.tab?.[0] || 'dashboard';
+  const pathname = usePathname();
   const { data: session } = useSession();
-  const [activeSubPage, setActiveSubPage] = useState(routeTab);
-  useEffect(() => { setActiveSubPage(routeTab); }, [routeTab]);
+  // Same workflow as /profile: the URL is the source of truth, but tab changes
+  // update local state directly so the shell never remounts on repeat clicks.
+  const [activeSubPage, setActiveSubPage] = useState(() =>
+    parseCrmTab(typeof window !== "undefined" ? window.location.pathname : pathname),
+  );
+  useEffect(() => { setActiveSubPage(parseCrmTab(pathname)); }, [pathname]);
+  useEffect(() => {
+    const syncFromLocation = () => setActiveSubPage(parseCrmTab(window.location.pathname));
+    const onTabChange = (event: Event) => setActiveSubPage((event as CustomEvent<string>).detail);
+    window.addEventListener("popstate", syncFromLocation);
+    window.addEventListener(CRM_TAB_CHANGE_EVENT, onTabChange);
+    return () => {
+      window.removeEventListener("popstate", syncFromLocation);
+      window.removeEventListener(CRM_TAB_CHANGE_EVENT, onTabChange);
+    };
+  }, []);
 
   const currentUser = useMemo(() => ({
     id: String(session?.user?.id || ""),
@@ -613,7 +627,7 @@ export function CrmShell() {
   const navigateTo = (page, opts = {}) => {
     setActiveTopModule('CRM');
     setActiveSubPage(page);
-    router.push(`/crm/${page}`);
+    pushCrmTab(page);
     if (opts.dealStage) setDealFilterStage(opts.dealStage);
     else if (page !== 'deals') setDealFilterStage('ALL');
     setSelectedContactProfileId(opts.contactId || null);
@@ -1240,40 +1254,17 @@ export function CrmShell() {
     // Add/Edit Lead Form State
     const emptyLeadForm = {
       firstName: '', lastName: '', email: '', phone: '', company: '', jobTitle: '',
-      source: 'Website', ownerId: currentUser.id, status: 'New', value: 0, description: '', tags: ''
+      source: '', ownerId: currentUser.id, status: '', value: 0, description: '', tags: ''
     };
     const [leadForm, setLeadForm] = useState(emptyLeadForm);
     const [formErrors, setFormErrors] = useState({});
 
-    // Assignment is a two-step choice: role first, then a person/team from that role.
-    const peopleForRole = (role) => {
-      const people = role === 'Team' ? TEAMS
-        : role === 'Department' ? DEPARTMENTS
-        : EMPLOYEES.filter((e) => e.role === role);
-      const selfRole = formatRoleLabel(currentUser.role);
-      if (currentUser.id && role === selfRole && !people.some((p) => p.id === currentUser.id)) {
-        return [{ id: currentUser.id, name: currentUser.name, role }, ...people];
-      }
-      return people;
-    };
-    const ownerRoles = Array.from(new Set([
-      formatRoleLabel(currentUser.role),
-      ...EMPLOYEES.map((e) => e.role),
-      'Team', 'Department'
-    ])).filter(Boolean).sort((a, b) => a.localeCompare(b));
-    const roleForOwnerId = (id) => {
-      const person = [...EMPLOYEES, ...TEAMS, ...DEPARTMENTS].find((p) => p.id === id);
-      return person?.role || formatRoleLabel(currentUser.role) || ownerRoles[0] || '';
-    };
-    const [ownerRole, setOwnerRole] = useState(() => roleForOwnerId(currentUser.id));
     useEffect(() => {
       if (!currentUser.id) return;
       setLeadForm(prev => (prev.ownerId ? prev : { ...prev, ownerId: currentUser.id }));
-      setOwnerRole(prev => (prev || roleForOwnerId(currentUser.id)));
     }, [currentUser.id]);
-    const assignablePeople = peopleForRole(ownerRole);
-    const isCustomSource = !STANDARD_LEAD_SOURCES.includes(leadForm.source);
-    const sourceSelectValue = isCustomSource ? 'Other' : leadForm.source;
+    const isCustomSource = Boolean(leadForm.source) && !STANDARD_LEAD_SOURCES.includes(leadForm.source);
+    const sourceSelectValue = !leadForm.source ? '' : isCustomSource ? 'Other' : leadForm.source;
 
     // Import Modal Wizard State
     const [importStep, setImportStep] = useState(1);
@@ -1338,7 +1329,6 @@ export function CrmShell() {
         addToast('Lead Created', `${created.firstName} ${created.lastName} added to pipeline.`);
         if (addAnother) {
           setLeadForm(emptyLeadForm);
-          setOwnerRole(roleForOwnerId(currentUser.id));
         } else {
           setAddLeadOpen(false);
         }
@@ -1360,8 +1350,8 @@ export function CrmShell() {
       const leadHistorySummary = (lead.notes || []).map(n => `[${n.time} - ${n.author}]: ${n.text}`).join(' | ');
       const newContact = {
         id: `cont-${Date.now()}`, firstName: lead.firstName, lastName: lead.lastName, email: lead.email,
-        phone: lead.phone, companyId: comp.id, jobTitle: lead.jobTitle || 'Decision Maker',
-        department: 'Executive', ownerId: lead.ownerId, type: 'Customer', status: 'Active',
+        phone: lead.phone, companyId: comp.id, jobTitle: lead.jobTitle || '',
+        department: '', ownerId: lead.ownerId, type: 'Customer', status: 'Active',
         lastInteraction: 'Converted just now', createdAt: new Date().toISOString().slice(0, 10), address: comp.address,
         originLeadId: lead.id, originSource: lead.source,
         notes: `${lead.description}${leadHistorySummary ? `\n\nPreserved Lead History: ${leadHistorySummary}` : ''}`
@@ -1369,8 +1359,8 @@ export function CrmShell() {
       setContacts(prev => [newContact, ...prev]);
 
       const newDeal = {
-        id: `deal-${Date.now()}`, title: `${lead.company} Enterprise Deal`, companyId: comp.id, contactId: newContact.id,
-        pipeline: 'Enterprise Sales', stage: 'QUALIFIED' === lead.status.toUpperCase() ? 'PROPOSAL' : 'NEW',
+        id: `deal-${Date.now()}`, title: `${lead.company} Deal`, companyId: comp.id, contactId: newContact.id,
+        pipeline: deals[0]?.pipeline || '', stage: 'QUALIFIED' === lead.status.toUpperCase() ? 'PROPOSAL' : 'NEW',
         value: lead.value || 0, probability: 40, closeDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10), ownerId: lead.ownerId, priority: 'High',
         originLeadId: lead.id,
         description: lead.description, notes: [`Converted from Lead #${lead.id} (${lead.source})`]
@@ -1412,7 +1402,7 @@ export function CrmShell() {
               <button onClick={handleExportCsv} className="px-3.5 py-2 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                 <Download className="w-3.5 h-3.5" /> Export
               </button>
-              <button onClick={() => { setEditingLead(null); setLeadForm(emptyLeadForm); setOwnerRole(roleForOwnerId(currentUser.id)); setFormErrors({}); setAddLeadOpen(true); }} className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-xs">
+              <button onClick={() => { setEditingLead(null); setLeadForm(emptyLeadForm); setFormErrors({}); setAddLeadOpen(true); }} className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-xs">
                 <Plus className="w-4 h-4" /> Add Lead
               </button>
             </>
@@ -1543,7 +1533,6 @@ export function CrmShell() {
                             onClick={() => {
                               setEditingLead(lead);
                               setLeadForm({ ...lead, tags: (lead.tags || []).join(', ') });
-                              setOwnerRole(roleForOwnerId(lead.ownerId));
                               setAddLeadOpen(true);
                             }}
                             className="p-1.5 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-blue-50"
@@ -1608,7 +1597,6 @@ export function CrmShell() {
                   onClick={() => {
                     setEditingLead(activeLeadDrawer);
                     setLeadForm({ ...activeLeadDrawer, tags: (activeLeadDrawer.tags || []).join(', ') });
-                    setOwnerRole(roleForOwnerId(activeLeadDrawer.ownerId));
                     setAddLeadOpen(true);
                   }}
                   className="px-3 py-2 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg text-xs font-semibold text-slate-700 flex items-center gap-1.5"
@@ -1730,31 +1718,31 @@ export function CrmShell() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div>
               <label className="font-semibold text-slate-700">First Name *</label>
-              <input value={leadForm.firstName} onChange={e => setLeadForm({ ...leadForm, firstName: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="e.g. Jordan" />
+              <input value={leadForm.firstName} onChange={e => setLeadForm({ ...leadForm, firstName: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enter first name" />
               {formErrors.firstName && <span className="text-rose-600 text-[11px]">{formErrors.firstName}</span>}
             </div>
             <div>
               <label className="font-semibold text-slate-700">Last Name *</label>
-              <input value={leadForm.lastName} onChange={e => setLeadForm({ ...leadForm, lastName: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="e.g. Taylor" />
+              <input value={leadForm.lastName} onChange={e => setLeadForm({ ...leadForm, lastName: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enter last name" />
               {formErrors.lastName && <span className="text-rose-600 text-[11px]">{formErrors.lastName}</span>}
             </div>
             <div>
               <label className="font-semibold text-slate-700">Email *</label>
-              <input value={leadForm.email} onChange={e => setLeadForm({ ...leadForm, email: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="jordan@company.com" />
+              <input value={leadForm.email} onChange={e => setLeadForm({ ...leadForm, email: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="name@company.com" />
               {formErrors.email && <span className="text-rose-600 text-[11px]">{formErrors.email}</span>}
             </div>
             <div>
               <label className="font-semibold text-slate-700">Phone</label>
-              <input value={leadForm.phone} onChange={e => setLeadForm({ ...leadForm, phone: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="e.g. +91 90000 00000" />
+              <input value={leadForm.phone} onChange={e => setLeadForm({ ...leadForm, phone: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enter phone number" />
             </div>
             <div>
               <label className="font-semibold text-slate-700">Company *</label>
-              <input value={leadForm.company} onChange={e => setLeadForm({ ...leadForm, company: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="e.g. Enterprise client" />
+              <input value={leadForm.company} onChange={e => setLeadForm({ ...leadForm, company: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enter company name" />
               {formErrors.company && <span className="text-rose-600 text-[11px]">{formErrors.company}</span>}
             </div>
             <div>
               <label className="font-semibold text-slate-700">Job Title</label>
-              <input value={leadForm.jobTitle} onChange={e => setLeadForm({ ...leadForm, jobTitle: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="VP of Operations" />
+              <input value={leadForm.jobTitle} onChange={e => setLeadForm({ ...leadForm, jobTitle: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enter job title" />
             </div>
             <div>
               <label className="font-semibold text-slate-700">Lead Source</label>
@@ -1780,34 +1768,17 @@ export function CrmShell() {
               )}
               {formErrors.source && <span className="text-rose-600 text-[11px]">{formErrors.source}</span>}
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="font-semibold text-slate-700">Role</label>
-                <select
-                  value={ownerRole}
-                  onChange={e => { setOwnerRole(e.target.value); setLeadForm({ ...leadForm, ownerId: '' }); }}
-                  className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white"
-                >
-                  <option value="">Select role</option>
-                  {ownerRoles.map(role => <option key={role} value={role}>{role}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="font-semibold text-slate-700">Name</label>
-                <select
-                  value={leadForm.ownerId}
-                  onChange={e => setLeadForm({ ...leadForm, ownerId: e.target.value })}
-                  disabled={!assignablePeople.length}
-                  className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white disabled:bg-slate-50"
-                >
-                  <option value="">{assignablePeople.length ? 'Select name' : 'No people in this role'}</option>
-                  {assignablePeople.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-                </select>
-              </div>
-            </div>
+            <CrmOwnerSelect
+              label="Assigned To"
+              value={leadForm.ownerId}
+              onChange={(ownerId) => setLeadForm({ ...leadForm, ownerId })}
+              currentUser={currentUser}
+              className="sm:col-span-2"
+            />
             <div>
               <label className="font-semibold text-slate-700">Lead Status</label>
               <select value={leadForm.status} onChange={e => setLeadForm({ ...leadForm, status: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white">
+                <option value="">Select status</option>
                 {['New', 'Contacted', 'Qualified', 'Unqualified', 'Converted'].map(s => <option key={s} value={s}>{s}</option>)}
               </select>
             </div>
@@ -1817,11 +1788,11 @@ export function CrmShell() {
             </div>
             <div className="sm:col-span-2">
               <label className="font-semibold text-slate-700">Tags (comma separated)</label>
-              <input value={leadForm.tags} onChange={e => setLeadForm({ ...leadForm, tags: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enterprise, Q4, Inbound" />
+              <input value={leadForm.tags} onChange={e => setLeadForm({ ...leadForm, tags: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Add comma-separated tags" />
             </div>
             <div className="sm:col-span-2">
               <label className="font-semibold text-slate-700">Description</label>
-              <textarea rows="2" value={leadForm.description} onChange={e => setLeadForm({ ...leadForm, description: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Context, requirements, budget timeline..." />
+              <textarea rows="2" value={leadForm.description} onChange={e => setLeadForm({ ...leadForm, description: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Describe requirements, budget, and timeline" />
             </div>
           </div>
         </Modal>
@@ -1988,8 +1959,8 @@ export function CrmShell() {
     const [meetingDate, setMeetingDate] = useState(new Date().toISOString().slice(0, 10));
 
     const [contactForm, setContactForm] = useState({
-      firstName: '', lastName: '', email: '', phone: '', companyId: companies[0]?.id || '',
-      jobTitle: '', department: 'Operations', ownerId: currentUser.id, type: 'Customer', address: '', notes: ''
+      firstName: '', lastName: '', email: '', phone: '', companyId: '',
+      jobTitle: '', department: '', ownerId: currentUser.id, type: '', address: '', notes: ''
     });
 
     const selectedContact = contacts.find(c => c.id === selectedContactProfileId);
@@ -2391,20 +2362,23 @@ export function CrmShell() {
             <div>
               <label className="font-semibold text-slate-700">Company</label>
               <select value={contactForm.companyId} onChange={e => setContactForm({ ...contactForm, companyId: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white">
+                <option value="">Select company</option>
                 {companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </div>
-            <div><label className="font-semibold text-slate-700">Job Title</label><input value={contactForm.jobTitle} onChange={e => setContactForm({ ...contactForm, jobTitle: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
-            <div><label className="font-semibold text-slate-700">Department</label><input value={contactForm.department} onChange={e => setContactForm({ ...contactForm, department: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
-            <div>
-              <label className="font-semibold text-slate-700">Contact Owner</label>
-              <select value={contactForm.ownerId} onChange={e => setContactForm({ ...contactForm, ownerId: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white">
-                {[...EMPLOYEES, ...TEAMS, ...DEPARTMENTS].map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-              </select>
-            </div>
+            <div><label className="font-semibold text-slate-700">Job Title</label><input value={contactForm.jobTitle} onChange={e => setContactForm({ ...contactForm, jobTitle: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enter job title" /></div>
+            <div><label className="font-semibold text-slate-700">Department</label><input value={contactForm.department} onChange={e => setContactForm({ ...contactForm, department: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enter department" /></div>
+            <CrmOwnerSelect
+              label="Contact Owner"
+              value={contactForm.ownerId}
+              onChange={(ownerId) => setContactForm({ ...contactForm, ownerId })}
+              currentUser={currentUser}
+              className="sm:col-span-2"
+            />
             <div>
               <label className="font-semibold text-slate-700">Contact Type</label>
               <select value={contactForm.type} onChange={e => setContactForm({ ...contactForm, type: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white">
+                <option value="">Select type</option>
                 {['Prospect', 'Customer', 'Partner', 'Vendor'].map(t => <option key={t} value={t}>{t}</option>)}
               </select>
             </div>
@@ -2696,19 +2670,21 @@ export function CrmShell() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div><label className="font-semibold text-slate-700">Company Name *</label><input value={compForm.name} onChange={e => setCompForm({ ...compForm, name: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
             <div><label className="font-semibold text-slate-700">Website</label><input value={compForm.website} onChange={e => setCompForm({ ...compForm, website: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="https://" /></div>
-            <div><label className="font-semibold text-slate-700">Industry</label><input value={compForm.industry} onChange={e => setCompForm({ ...compForm, industry: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
-            <div><label className="font-semibold text-slate-700">Company Size</label><input value={compForm.size} onChange={e => setCompForm({ ...compForm, size: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
-            <div><label className="font-semibold text-slate-700">Email</label><input value={compForm.email} onChange={e => setCompForm({ ...compForm, email: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
-            <div><label className="font-semibold text-slate-700">Phone</label><input value={compForm.phone} onChange={e => setCompForm({ ...compForm, phone: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
-            <div><label className="font-semibold text-slate-700">Annual Revenue</label><input value={compForm.annualRevenue} onChange={e => setCompForm({ ...compForm, annualRevenue: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
-            <div>
-              <label className="font-semibold text-slate-700">Account Owner</label>
-              <select value={compForm.ownerId} onChange={e => setCompForm({ ...compForm, ownerId: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white">
-                {[...EMPLOYEES, ...TEAMS, ...DEPARTMENTS].map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-              </select>
-            </div>
-            <div><label className="font-semibold text-slate-700">City</label><input value={compForm.city} onChange={e => setCompForm({ ...compForm, city: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
-            <div><label className="font-semibold text-slate-700">State / Country</label><input value={`${compForm.state}, ${compForm.country}`} onChange={e => setCompForm({ ...compForm, state: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
+            <div><label className="font-semibold text-slate-700">Industry</label><input value={compForm.industry} onChange={e => setCompForm({ ...compForm, industry: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enter industry" /></div>
+            <div><label className="font-semibold text-slate-700">Company Size</label><input value={compForm.size} onChange={e => setCompForm({ ...compForm, size: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="e.g. 51-200" /></div>
+            <div><label className="font-semibold text-slate-700">Email</label><input value={compForm.email} onChange={e => setCompForm({ ...compForm, email: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="contact@company.com" /></div>
+            <div><label className="font-semibold text-slate-700">Phone</label><input value={compForm.phone} onChange={e => setCompForm({ ...compForm, phone: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enter phone number" /></div>
+            <div><label className="font-semibold text-slate-700">Annual Revenue (₹)</label><input type="number" value={compForm.annualRevenue} onChange={e => setCompForm({ ...compForm, annualRevenue: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
+            <CrmOwnerSelect
+              label="Account Owner"
+              value={compForm.ownerId}
+              onChange={(ownerId) => setCompForm({ ...compForm, ownerId })}
+              currentUser={currentUser}
+              className="sm:col-span-2"
+            />
+            <div><label className="font-semibold text-slate-700">City</label><input value={compForm.city} onChange={e => setCompForm({ ...compForm, city: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enter city" /></div>
+            <div><label className="font-semibold text-slate-700">State / Region</label><input value={compForm.state} onChange={e => setCompForm({ ...compForm, state: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enter state or region" /></div>
+            <div><label className="font-semibold text-slate-700">Country</label><input value={compForm.country} onChange={e => setCompForm({ ...compForm, country: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enter country" /></div>
             <div className="sm:col-span-2"><label className="font-semibold text-slate-700">Description</label><textarea rows="2" value={compForm.description} onChange={e => setCompForm({ ...compForm, description: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
           </div>
         </Modal>
@@ -2731,10 +2707,11 @@ export function CrmShell() {
     const [lostReason, setLostReason] = useState('Pricing / Budget constraints');
     const [createProjCheck, setCreateProjCheck] = useState(true);
 
+    const [customPipeline, setCustomPipeline] = useState('');
     const [dealForm, setDealForm] = useState({
-      title: '', companyId: companies[0]?.id || '', contactId: contacts[0]?.id || '',
-      pipeline: 'Enterprise Sales', stage: 'NEW', value: 0, closeDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
-      probability: 30, ownerId: currentUser.id, priority: 'High', description: ''
+      title: '', companyId: '', contactId: '',
+      pipeline: '', stage: '', value: 0, closeDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+      probability: 0, ownerId: currentUser.id, priority: 'High', description: ''
     });
 
     const activeDragStages = ['NEW', 'CONTACTED', 'PROPOSAL', 'NEGOTIATION'];
@@ -2771,6 +2748,8 @@ export function CrmShell() {
       const matchPipe = pipelineFilter === 'ALL' || d.pipeline === pipelineFilter;
       return matchStage && matchPipe;
     });
+    const pipelineOptions = Array.from(new Set(deals.map(d => d.pipeline).filter(Boolean))).sort((a, b) => String(a).localeCompare(String(b)));
+    const pipelineSelectValue = !dealForm.pipeline ? '' : pipelineOptions.includes(dealForm.pipeline) ? dealForm.pipeline : 'other';
 
     // Forecast calculations
     const openDeals = visibleDeals.filter(d => d.stage !== 'WON' && d.stage !== 'LOST');
@@ -2793,8 +2772,7 @@ export function CrmShell() {
                 className="px-3 py-2 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-700"
               >
                 <option value="ALL">All Pipelines</option>
-                <option value="Enterprise Sales">Enterprise Sales Pipeline</option>
-                <option value="Partnerships">Partnerships Pipeline</option>
+                {pipelineOptions.map(name => <option key={name} value={name}>{name}</option>)}
               </select>
               {dealFilterStage !== 'ALL' && (
                 <button onClick={() => setDealFilterStage('ALL')} className="px-3 py-2 bg-amber-50 border border-amber-200 text-amber-800 rounded-lg text-xs font-semibold">
@@ -2991,8 +2969,9 @@ export function CrmShell() {
               <button
                 onClick={() => {
                   if (!dealForm.title.trim()) { addToast('Validation Error', 'Deal Name is required.', 'error'); return; }
-                  const created = { id: `deal-${Date.now()}`, ...dealForm, value: Number(dealForm.value) || 0, probability: Number(dealForm.probability) || 25, notes: [] };
+                  const created = { id: `deal-${Date.now()}`, ...dealForm, value: Number(dealForm.value) || 0, probability: Number(dealForm.probability) || 0, notes: [] };
                   setDeals(prev => [created, ...prev]);
+                  setCustomPipeline('');
                   setAddDealOpen(false);
                   addToast('Deal Created', `${created.title} added to ${created.stage}.`);
                 }}
@@ -3004,41 +2983,66 @@ export function CrmShell() {
           }
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-            <div className="sm:col-span-2"><label className="font-semibold text-slate-700">Deal Name *</label><input value={dealForm.title} onChange={e => setDealForm({ ...dealForm, title: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="e.g. Enterprise platform rollout" /></div>
+            <div className="sm:col-span-2"><label className="font-semibold text-slate-700">Deal Name *</label><input value={dealForm.title} onChange={e => setDealForm({ ...dealForm, title: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enter deal name" /></div>
             <div>
               <label className="font-semibold text-slate-700">Associated Company</label>
               <select value={dealForm.companyId} onChange={e => setDealForm({ ...dealForm, companyId: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white">
+                <option value="">Select company</option>
                 {companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </div>
             <div>
               <label className="font-semibold text-slate-700">Associated Contact</label>
               <select value={dealForm.contactId} onChange={e => setDealForm({ ...dealForm, contactId: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white">
+                <option value="">Select contact</option>
                 {contacts.map(c => <option key={c.id} value={c.id}>{c.firstName} {c.lastName}</option>)}
               </select>
             </div>
             <div>
               <label className="font-semibold text-slate-700">Stage</label>
               <select value={dealForm.stage} onChange={e => setDealForm({ ...dealForm, stage: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white">
+                <option value="">Select stage</option>
                 {allStages.map(s => <option key={s} value={s}>{s}</option>)}
               </select>
             </div>
-            <div><label className="font-semibold text-slate-700">Deal Value ($)</label><input type="number" value={dealForm.value} onChange={e => setDealForm({ ...dealForm, value: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
+            <div><label className="font-semibold text-slate-700">Deal Value (₹)</label><input type="number" value={dealForm.value} onChange={e => setDealForm({ ...dealForm, value: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
             <div><label className="font-semibold text-slate-700">Expected Close Date</label><input type="date" value={dealForm.closeDate} onChange={e => setDealForm({ ...dealForm, closeDate: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
             <div><label className="font-semibold text-slate-700">Probability (%)</label><input type="number" min="0" max="100" value={dealForm.probability} onChange={e => setDealForm({ ...dealForm, probability: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
             <div>
               <label className="font-semibold text-slate-700">Pipeline</label>
-              <select value={dealForm.pipeline} onChange={e => setDealForm({ ...dealForm, pipeline: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white">
-                <option value="Enterprise Sales">Enterprise Sales</option>
-                <option value="Partnerships">Partnerships</option>
+              <select
+                value={pipelineSelectValue}
+                onChange={e => {
+                  if (e.target.value === 'other') {
+                    setCustomPipeline('');
+                    setDealForm({ ...dealForm, pipeline: '' });
+                  } else {
+                    setCustomPipeline('');
+                    setDealForm({ ...dealForm, pipeline: e.target.value });
+                  }
+                }}
+                className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white"
+              >
+                <option value="">Select pipeline</option>
+                {pipelineOptions.map(name => <option key={name} value={name}>{name}</option>)}
+                <option value="other">Other (type below)</option>
               </select>
+              {pipelineSelectValue === 'other' && (
+                <input
+                  value={customPipeline}
+                  onChange={e => { setCustomPipeline(e.target.value); setDealForm({ ...dealForm, pipeline: e.target.value }); }}
+                  className="w-full mt-2 px-3 py-2 border border-slate-200 rounded-lg"
+                  placeholder="Type pipeline name"
+                />
+              )}
             </div>
-            <div>
-              <label className="font-semibold text-slate-700">Assigned To</label>
-              <select value={dealForm.ownerId} onChange={e => setDealForm({ ...dealForm, ownerId: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white">
-                {[...EMPLOYEES, ...TEAMS, ...DEPARTMENTS].map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-              </select>
-            </div>
+            <CrmOwnerSelect
+              label="Assigned To"
+              value={dealForm.ownerId}
+              onChange={(ownerId) => setDealForm({ ...dealForm, ownerId })}
+              currentUser={currentUser}
+              className="sm:col-span-2"
+            />
             <div className="sm:col-span-2"><label className="font-semibold text-slate-700">Description</label><textarea rows="2" value={dealForm.description} onChange={e => setDealForm({ ...dealForm, description: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
           </div>
         </Modal>
@@ -3217,9 +3221,9 @@ export function CrmShell() {
     const [tab, setTab] = useState('All Activities');
     const [addOpen, setAddOpen] = useState(false);
     const [actForm, setActForm] = useState({
-      type: 'Call', title: '', contactId: contacts[0]?.id || '', companyId: companies[0]?.id || '',
-      dealId: deals[0]?.id || '', ownerId: currentUser.id, dueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10), startTime: '10:00',
-      endTime: '10:30', priority: 'High', reminder: '15 minutes before', description: ''
+      type: 'Call', title: '', contactId: '', companyId: '',
+      dealId: '', ownerId: currentUser.id, dueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10), startTime: '10:00',
+      endTime: '10:30', priority: 'High', reminder: '', description: ''
     });
 
     const filteredActivities = activities.filter(a => {
@@ -3362,23 +3366,26 @@ export function CrmShell() {
                 {['Call', 'Meeting', 'Email', 'Task', 'Follow-up'].map(t => <option key={t} value={t}>{t}</option>)}
               </select>
             </div>
-            <div><label className="font-semibold text-slate-700">Subject *</label><input value={actForm.title} onChange={e => setActForm({ ...actForm, title: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="e.g. Executive Follow-up Call" /></div>
+            <div><label className="font-semibold text-slate-700">Subject *</label><input value={actForm.title} onChange={e => setActForm({ ...actForm, title: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" placeholder="Enter activity subject" /></div>
             <div>
               <label className="font-semibold text-slate-700">Related Company</label>
               <select value={actForm.companyId} onChange={e => setActForm({ ...actForm, companyId: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white">
+                <option value="">Select company</option>
                 {companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </div>
-            <div>
-              <label className="font-semibold text-slate-700">Assigned To</label>
-              <select value={actForm.ownerId} onChange={e => setActForm({ ...actForm, ownerId: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white">
-                {[...EMPLOYEES, ...TEAMS, ...DEPARTMENTS].map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-              </select>
-            </div>
+            <CrmOwnerSelect
+              label="Assigned To"
+              value={actForm.ownerId}
+              onChange={(ownerId) => setActForm({ ...actForm, ownerId })}
+              currentUser={currentUser}
+              className="sm:col-span-2"
+            />
             <div><label className="font-semibold text-slate-700">Due Date</label><input type="date" value={actForm.dueDate} onChange={e => setActForm({ ...actForm, dueDate: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg" /></div>
             <div>
               <label className="font-semibold text-slate-700">Reminder</label>
               <select value={actForm.reminder} onChange={e => setActForm({ ...actForm, reminder: e.target.value })} className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg bg-white">
+                <option value="">No reminder</option>
                 {['At due time', '15 minutes before', '30 minutes before', '1 hour before', '1 day before'].map(r => <option key={r} value={r}>{r}</option>)}
               </select>
             </div>
