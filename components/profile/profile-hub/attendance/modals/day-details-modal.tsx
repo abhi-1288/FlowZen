@@ -171,6 +171,8 @@ export function DayDetailsModal({
                   : hrs < minWorkHours
                     ? { label: 'Half-Day', className: 'text-amber-600 bg-amber-50 border border-amber-200' }
                     : { label: 'Present', className: 'text-emerald-600 bg-emerald-50 border border-emerald-200' };
+                const overtimeHrs = Math.max(0, hrs - minWorkHours);
+                const overtimeDisplay = overtimeHrs > 0 ? Math.round(overtimeHrs * 60) + " min" : "No overtime";
                 return (
                   <>
                     <br />
@@ -186,6 +188,15 @@ export function DayDetailsModal({
                     <div className="flex justify-between items-center">
                       <p className="text-sm font-bold text-slate-900 dark:text-zinc-100">Status</p>
                       <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${statusInfo.className}`}>{statusInfo.label}</span>
+                    </div>
+                    <br />
+                    <hr />
+                    <br />
+                    <div className="flex justify-between items-center">
+                      <p className="text-sm font-bold text-slate-900 dark:text-zinc-100">Overtime</p>
+                      <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${overtimeHrs > 0 ? "text-amber-700 bg-amber-50 border border-amber-200" : "text-slate-500 bg-slate-50 border border-slate-200"}`}>
+                        {overtimeHrs > 0 ? overtimeDisplay : "No overtime"}
+                      </span>
                     </div>
                   </>
                 );

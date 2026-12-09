@@ -9,7 +9,7 @@ import dynamic from "next/dynamic";
 
 const IdCardModal = dynamic(
   () => import("../id-card-modal").then((mod) => mod.IdCardModal),
-  { ssr: false },
+  { ssr: false, loading: () => null }
 );
 
 type PassRecord = {

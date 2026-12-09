@@ -66,6 +66,7 @@ export async function GET(request: Request) {
       .limit(limit)
       .populate("user", "name email avatarUrl companyIdentityCode role")
       .populate("candidate", "firstName lastName email")
+      .populate("visitorPass", "visitorName visitorEmail visitorCompany identityCode")
       .populate("interview", "roundType scheduledAt location passCode")
       .populate("recordedBy", "name")
       .lean() as Promise<Record<string, unknown>[]>,
@@ -131,7 +132,7 @@ export async function POST(request: Request) {
     companyIdentityCode: { $regex: codeRegex },
   }).select("_id name");
 
-  const company = await Company.findById(actor.company).select("timeZone");
+  const company = await Company.findById(actor.company).select("timeZone minWorkHours");
 
   if (employee) {
     await EntryLog.create({
@@ -149,6 +150,7 @@ export async function POST(request: Request) {
     const today = attendanceDay(now, company?.timeZone);
     const existing = await Attendance.findOne({ user: employee._id, date: today });
 
+    let overtimeMinutes: number | null = null;
     if (type === "entry" && !existing) {
       await Attendance.create({
         user: employee._id,
@@ -158,10 +160,15 @@ export async function POST(request: Request) {
       });
     } else if (type === "exit" && existing && existing.checkIn && !existing.checkOut) {
       existing.checkOut = new Date();
+      // Worked time beyond the policy minimum counts as overtime for the day.
+      const workedMs = existing.checkOut.getTime() - new Date(existing.checkIn).getTime();
+      const minWorkHours = Math.max(1, Number(company?.minWorkHours ?? 8));
+      overtimeMinutes = Math.max(0, Math.round(((workedMs / 3600000) - minWorkHours) * 60));
+      existing.overtimeMinutes = overtimeMinutes;
       await existing.save();
     }
 
-    return NextResponse.json({ success: true, person: String(employee.name) });
+    return NextResponse.json({ success: true, person: String(employee.name), overtimeMinutes });
   }
 
   // Try to find visitor pass

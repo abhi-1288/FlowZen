@@ -821,13 +821,13 @@ export function IdCardModal({
         .idc-card-label { display:inline-block;padding:4px 16px;border-radius:6px;border:1px solid ${SLATE_200};background:#fff;font-size:12px;font-weight:600;color:${SLATE_700};letter-spacing:.5px;margin-bottom:8px; }
 
         /* ── Fixed dimensions for card face ── */
-        .idc-card { width:100%;max-width:420px;height:540px;border-radius:16px;overflow:hidden;background:#fff;box-shadow:0 4px 24px rgba(0,0,0,.08);display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box; }
+        .idc-card { width:100%;max-width:420px;height:780px;min-height:780px;border-radius:16px;overflow:visible;background:#fff;box-shadow:0 4px 24px rgba(0,0,0,.08);display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box; }
 
         /* ── 3D Flip System ── */
-        .idc-flip-scene { perspective: 1200px; width: 420px; max-width: 100%; height: 540px; margin: 0 auto; }
-        .idc-flip-card-box { position: relative; width: 100%; height: 100%; transform-style: preserve-3d; transition: transform 0.6s cubic-bezier(0.4, 0, 0.2, 1); cursor: pointer; }
+        .idc-flip-scene { perspective: 1200px; width: 420px; max-width: 100%; height: 780px; min-height: 780px; margin: 0 auto; }
+        .idc-flip-card-box { position: relative; width: 100%; height: 780px; min-height: 780px; transform-style: preserve-3d; transition: transform 0.6s cubic-bezier(0.4, 0, 0.2, 1); cursor: pointer; }
         .idc-flip-card-box.is-flipped { transform: rotateY(180deg); }
-        .idc-flip-face { position: absolute; inset: 0; width: 100%; height: 100%; backface-visibility: hidden; -webkit-backface-visibility: hidden; border-radius: 16px; }
+        .idc-flip-face { position: absolute; inset: 0; width: 100%; height: 780px; min-height: 780px; backface-visibility: hidden; -webkit-backface-visibility: hidden; border-radius: 16px; box-sizing: border-box; }
         .idc-flip-face-back { transform: rotateY(180deg); }
 
         /* ── Front card styling ── */

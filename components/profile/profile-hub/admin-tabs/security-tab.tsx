@@ -7,6 +7,8 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { apiFetch } from "@/lib/client-utils";
 import { effectiveRegionLabelOf, withMainOfficeSuffix } from "@/lib/company-regions";
 import { ActionButton, AnyRecord, SectionHeader } from "../shared";
+import { Modal } from "../modal";
+import { VerifyPassCard } from "../verify-pass-card";
 
 type ActiveSection = "verify" | "scan" | "visitors" | "lost-cards" | "entry-logs" | "emergency";
 
@@ -29,6 +31,9 @@ type ScanResult = {
 type EntryLogRecord = {
   id: string;
   user: AnyRecord | null;
+  visitorPass: AnyRecord | null;
+  candidate: AnyRecord | null;
+  interview: AnyRecord | null;
   type: string;
   method: string;
   timestamp: string;
@@ -135,6 +140,16 @@ type EmergencyContact = {
   regionLabel: string;
 };
 
+function scanLogToast(type: "entry" | "exit", res: { overtimeMinutes?: number | null } | null | undefined) {
+  const overtimeMinutes = Number(res?.overtimeMinutes ?? 0);
+  const label = type === "entry" ? "Entry" : "Exit";
+  if (overtimeMinutes > 0) {
+    const hrs = (overtimeMinutes / 60).toFixed(1).replace(/\.0$/, "");
+    return label + " logged - overtime: " + hrs + " hrs.";
+  }
+  return label + " logged.";
+}
+
 export function SecurityTab({ company, showToast }: { company: AnyRecord | null; showToast: (text: string, type?: "success" | "error") => void }) {
   const { data: session } = useSession();
   const isSenior = session?.user?.role === "admin" || session?.user?.role === "human-resource" || Boolean((session?.user as any)?.isSeniorSecurity);
@@ -153,10 +168,12 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
   const [loggingEntry, setLoggingEntry] = useState(false);
-  const [showManualEntry, setShowManualEntry] = useState(false);
+  const [scanMode, setScanMode] = useState<"camera" | "manual">("camera");
   const [cameraUnavailable, setCameraUnavailable] = useState(false);
   const [cameraStarting, setCameraStarting] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
+  const [cameraMirrored, setCameraMirrored] = useState(false);
+  const [showVerifyPassModal, setShowVerifyPassModal] = useState(false);
   const scannerRef = useRef<Html5Qrcode | null>(null);
 
   // ── Visitors ──
@@ -227,7 +244,7 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
   // ── Scan QR ──
   function resetScan() {
     setScanResult(null);
-    setShowManualEntry(false);
+    setScanMode("camera");
     setCameraUnavailable(false);
     setScanCode("");
     if (activeSection === "scan") handleStartCamera();
@@ -249,7 +266,8 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
         showToast("This pass has already been used.", "error");
       } else if (res.hasActiveEntry) {
         showToast("Already logged in — logging exit.");
-        await logEntryWithCode(code, "exit");
+        const exitRes = await logEntryWithCode(code, "exit");
+        showToast(scanLogToast("exit", exitRes), "success");
         resetScan();
       }
     } catch (err) {
@@ -263,16 +281,28 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
     await handleScanWithCode(scanCode.trim().toUpperCase());
   }
 
+  // Mirror the preview for front/computer cameras so it moves like a mirror
+  // (not inverted). CSS-only: html5-qrcode decodes the raw video frames, so
+  // flipping the preview never breaks QR detection.
+  useEffect(() => {
+    const video = document.getElementById("qr-reader")?.querySelector<HTMLVideoElement>("video");
+    if (video) video.style.transform = cameraMirrored ? "scaleX(-1)" : "";
+  }, [cameraMirrored, cameraReady]);
+
   // ── Camera QR Scanner ──
   useEffect(() => {
     if (activeSection !== "scan") {
       try { scannerRef.current?.stop(); } catch { /* ignore */ }
       scannerRef.current = null;
       setCameraReady(false);
-      setShowManualEntry(false);
-      setCameraUnavailable(false);
+      setCameraMirrored(false);
       setCameraStarting(false);
+      setCameraUnavailable(false);
+      setScanMode("camera");
+      return;
     }
+    // Directly open the QR scanner whenever the Scan QR section is opened.
+    handleStartCamera();
   }, [activeSection]);
 
   async function handleStartCamera() {
@@ -288,7 +318,8 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
       tempStream.getTracks().forEach(t => t.stop());
     } catch {
       setCameraUnavailable(true);
-      setShowManualEntry(true);
+      setCameraMirrored(false);
+      setScanMode("manual");
       setCameraStarting(false);
       return;
     }
@@ -300,6 +331,7 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
         { fps: 10, qrbox: { width: 250, height: 250 } },
         (decodedText) => {
           try { scanner.stop(); } catch { /* ignore */ }
+          setCameraMirrored(false);
           let code = "";
           try {
             const urlObj = new URL(decodedText);
@@ -318,26 +350,40 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
       scannerRef.current = scanner;
       setCameraReady(true);
       setCameraStarting(false);
+      // Front/computer cameras mirror the preview; rear phone cameras
+      // (facingMode "environment") do not. Desktop webcams usually report
+      // no facingMode, which counts as front-facing here.
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const video = document.getElementById("qr-reader")?.querySelector<HTMLVideoElement>("video");
+        const stream = video?.srcObject instanceof MediaStream ? video.srcObject : null;
+        if (stream) {
+          setCameraMirrored(stream.getVideoTracks()[0]?.getSettings().facingMode !== "environment");
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
     } catch {
       setCameraUnavailable(true);
-      setShowManualEntry(true);
+      setCameraMirrored(false);
+      setScanMode("manual");
       setCameraStarting(false);
     }
   }
 
   async function logEntryWithCode(code: string, type: "entry" | "exit") {
-    await apiFetch("/api/hr/security/entry-logs", {
+    const res = await apiFetch<{ success?: boolean; overtimeMinutes?: number | null; person?: string }>("/api/hr/security/entry-logs", {
       method: "POST",
       body: JSON.stringify({ code, type }),
     });
+    return res;
   }
 
   async function logEntry(type: "entry" | "exit") {
     if (!scanResult?.data) return;
     setLoggingEntry(true);
     try {
-      await logEntryWithCode(scanCode.trim().toUpperCase(), type);
-      showToast(`${type === "entry" ? "Entry" : "Exit"} logged.`);
+      const res = await logEntryWithCode(scanCode.trim().toUpperCase(), type);
+      showToast(scanLogToast(type, res), "success");
       resetScan();
     } catch (err) {
       showToast(err instanceof Error ? err.message : `Failed to log ${type}.`, "error");
@@ -693,6 +739,34 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
     </div>
   );
 
+  const scanManualPane = (
+    <div className="mt-4 flex-1 md:mt-0 md:pl-4">
+      <div className="mb-4 flex gap-2">
+        <input
+          className="neu-inset flex-1 rounded-lg px-3 py-2 text-sm font-mono uppercase"
+          placeholder="Enter identity code manually..."
+          value={scanCode}
+          onChange={(e) => setScanCode(e.target.value.toUpperCase())}
+          onKeyDown={(e) => { if (e.key === "Enter") handleScan(); }}
+        />
+        <ActionButton variant="primary" disabled={scanning} onClick={handleScan}>
+          {scanning ? "Scanning..." : "Scan"}
+        </ActionButton>
+      </div>
+      {!cameraUnavailable ? (
+        <button
+          className="text-xs text-indigo-600 hover:underline"
+          onClick={() => { try { scannerRef.current?.stop(); } catch { } setScanMode("camera"); handleStartCamera(); }}
+          type="button"
+        >
+          Use Camera Instead
+        </button>
+      ) : (
+        <p className="text-xs text-slate-500">Camera unavailable - enter code manually.</p>
+      )}
+    </div>
+  );
+
   return (
     <section className="rounded-xl neu-card p-5">
       <SectionHeader
@@ -700,14 +774,13 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
         description="Verify identities, manage visitors, and monitor premises."
         accent="indigo"
         action={
-          <a
-            href="/verify-pass"
-            target="_blank"
-            rel="noopener noreferrer"
+          <button
+            type="button"
+            onClick={() => setShowVerifyPassModal(true)}
             className="rounded-lg neu-tab-raised px-3 py-1.5 text-xs font-semibold"
           >
-            Verify Pass Page
-          </a>
+            Verify Pass
+          </button>
         }
       />
       {sectionNav}
@@ -762,10 +835,33 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
         <div>
           <h3 className="mb-3 text-sm font-semibold text-slate-800">Scan QR / Identity Code</h3>
 
-          {scanResult ? (
-            <div>
-              {scanResult.data ? (
-                <div className="rounded-xl neu-inset/50 p-4">
+          <div className="flex flex-col lg:flex-row gap-8 min-w-0">
+            {/* Left column: camera scanner + scanned profile card */}
+            <div className="flex-1 flex flex-col gap-3 min-w-0">
+              <div className="relative aspect-video rounded-xl border border-[var(--c-border-light)] overflow-hidden bg-[var(--c-bg-slate-50 dark:bg-zinc-800/50)]">
+                <div id="qr-reader" className="absolute inset-0 w-full h-full" />
+                {!cameraReady ? (
+                  <div
+                    className="absolute inset-0 flex cursor-pointer items-center justify-center rounded-xl bg-white/60 dark:bg-zinc-900/60"
+                    onClick={cameraStarting ? undefined : handleStartCamera}
+                  >
+                    <span className="text-sm font-medium text-slate-600 dark:text-zinc-300">
+                      {cameraStarting ? "Starting camera..." : "Tap to Start Camera"}
+                    </span>
+                  </div>
+                ) : null}
+                {/* QR scanner corner frame */}
+                <div className="absolute inset-[8px] pointer-events-none">
+                  <div className="absolute left-2 top-2 w-3 h-3 border-l-2 border-t-2 border-indigo-500" />
+                  <div className="absolute right-2 top-2 w-3 h-3 border-r-2 border-t-2 border-indigo-500" />
+                  <div className="absolute left-2 bottom-2 w-3 h-3 border-l-2 border-b-2 border-indigo-500" />
+                  <div className="absolute right-2 bottom-2 w-3 h-3 border-r-2 border-b-2 border-indigo-500" />
+                </div>
+              </div>
+              <p className="mt-1 text-center text-xs text-slate-500">Point camera at a QR code</p>
+
+              {scanResult && scanResult.data ? (
+                <div className="flex-1 rounded-xl neu-inset/50 p-4 border border-[var(--c-border-light)]">
                   {scanResult.type === "employee" ? (
                     <div>
                       <div className="flex items-center gap-4">
@@ -782,6 +878,11 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
                             <span className={`rounded px-2 py-0.5 text-[10px] font-medium ${String(scanResult.data.companyStatus) === "approved" ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>
                               {String(scanResult.data.companyStatus ?? "")}
                             </span>
+                            {scanResult.data.companyIdentityCode ? (
+                              <span className="rounded bg-[var(--c-bg-hover)] px-2 py-0.5 text-[10px] font-mono text-slate-600">
+                                ID: {String(scanResult.data.companyIdentityCode)}
+                              </span>
+                            ) : null}
                             {scanResult.data.bloodGroup ? (
                               <span className="rounded bg-rose-100 px-2 py-0.5 text-[10px] font-medium text-rose-700">
                                 Blood: {String(scanResult.data.bloodGroup)}
@@ -795,12 +896,43 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
                           </div>
                         </div>
                       </div>
+                      {(Boolean(scanResult.data.checkIn) || Boolean(scanResult.data.checkOut)) ? (
+                        <div className="mt-3 rounded-xl neu-inset/50 p-3">
+                          <div className="flex items-center justify-between">
+                            <p className="text-xs font-semibold text-slate-700">Check-in</p>
+                            <p className="text-xs text-slate-600">{scanResult.data.checkIn ? new Date(String(scanResult.data.checkIn)).toLocaleTimeString() : "--"}</p>
+                          </div>
+                          <div className="mt-1 flex items-center justify-between">
+                            <p className="text-xs font-semibold text-slate-700">Check-out</p>
+                            <p className="text-xs text-slate-600">{scanResult.data.checkOut ? new Date(String(scanResult.data.checkOut)).toLocaleTimeString() : "--"}</p>
+                          </div>
+                          {Boolean(scanResult.data.checkOut) ? (
+                            <div className="mt-2 flex items-center justify-between">
+                              <p className="text-xs font-semibold text-slate-700">Overtime</p>
+                              <p className="text-xs font-semibold text-amber-700">{Number(scanResult.data.overtimeMinutes ?? 0) > 0 ? `${(Number(scanResult.data.overtimeMinutes) / 60).toFixed(1)} hrs` : "No overtime"}</p>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
                       <div className="mt-4 flex gap-2">
-                        <ActionButton variant="approve" className="px-4" disabled={loggingEntry} onClick={() => logEntry("entry")}>
+                        <ActionButton variant="approve" className="px-4" disabled={loggingEntry || Boolean(scanResult.hasActiveEntry)} onClick={() => logEntry("entry")}>
                           Log Entry
                         </ActionButton>
                         <ActionButton variant="danger" className="px-4" disabled={loggingEntry} onClick={() => logEntry("exit")}>
                           Log Exit
+                        </ActionButton>
+                      </div>
+                      <div className="mt-2 flex gap-2">
+                        <ActionButton variant="secondary" className="px-4" disabled={loggingEntry || Boolean(scanResult.hasActiveEntry)} onClick={() => logEntry("entry")} title="Overtime check-in">
+                          Overtime In
+                        </ActionButton>
+                        <ActionButton variant="secondary" className="px-4" disabled={loggingEntry || !Boolean(scanResult.hasActiveEntry)} onClick={() => logEntry("exit")} title="Overtime check-out">
+                          Overtime Out
+                        </ActionButton>
+                      </div>
+                      <div className="mt-4">
+                        <ActionButton variant="secondary" onClick={resetScan}>
+                          Scan Another
                         </ActionButton>
                       </div>
                     </div>
@@ -844,6 +976,11 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
                           Log Exit
                         </ActionButton>
                       </div>
+                      <div className="mt-4">
+                        <ActionButton variant="secondary" onClick={resetScan}>
+                          Scan Another
+                        </ActionButton>
+                      </div>
                     </div>
                   ) : (
                     <div>
@@ -881,81 +1018,39 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
                       ) : (
                         <p className="mt-3 text-xs text-amber-600">Pass is not approved. Cannot log entry.</p>
                       )}
+                      <div className="mt-4">
+                        <ActionButton variant="secondary" onClick={resetScan}>
+                          Scan Another
+                        </ActionButton>
+                      </div>
                     </div>
                   )}
-                  <div className="mt-4">
-                    <ActionButton variant="secondary" onClick={resetScan}>
-                      Scan Another
-                    </ActionButton>
-                  </div>
                 </div>
-              ) : (
-                <div>
+              ) : scanResult ? (
+                <div className="flex-1 rounded-xl neu-inset/50 p-4 border border-[var(--c-border-light)]">
                   <p className="mb-3 text-sm text-slate-500">No match found for this code.</p>
                   <ActionButton variant="secondary" onClick={resetScan}>
                     Try Again
                   </ActionButton>
                 </div>
-              )}
-            </div>
-          ) : showManualEntry ? (
-            <div>
-              <div className="mb-4 flex gap-2">
-                <input
-                  className="neu-inset flex-1 rounded-lg px-3 py-2 text-sm font-mono uppercase"
-                  placeholder="Enter identity code manually..."
-                  value={scanCode}
-                  onChange={(e) => setScanCode(e.target.value.toUpperCase())}
-                  onKeyDown={(e) => { if (e.key === "Enter") handleScan(); }}
-                />
-                <ActionButton variant="primary" disabled={scanning} onClick={handleScan}>
-                  {scanning ? "Scanning..." : "Scan"}
-                </ActionButton>
-              </div>
-              {!cameraUnavailable ? (
-                <button
-                  className="text-xs text-indigo-600 hover:underline"
-                  onClick={() => { setShowManualEntry(false); handleStartCamera(); }}
-                  type="button"
-                >
-                  Use Camera Instead
-                </button>
               ) : (
-                <p className="text-xs text-slate-500">Camera unavailable — enter code manually.</p>
+                <div className="flex-1 flex flex-col justify-center items-center rounded-xl border-2 border-dashed border-[var(--c-border-light)] p-8 text-center bg-[var(--c-bg-slate-50 dark:bg-zinc-800/30)]">
+                  <p className="text-sm text-slate-500">No user scanned yet</p>
+                  <p className="text-[10px] text-slate-400 mt-1">Scan a QR code or enter an identity code to view profile</p>
+                </div>
               )}
             </div>
-          ) : (
-            <div>
-              <div className="relative mx-auto max-w-sm">
-                <div
-                  id="qr-reader"
-                  className="min-h-[180px] rounded-xl border border-[var(--c-border-light)]"
-                />
-                {!cameraReady ? (
-                  <div
-                    className="absolute inset-0 flex cursor-pointer items-center justify-center rounded-xl bg-white dark:bg-zinc-900"
-                    onClick={cameraStarting ? undefined : handleStartCamera}
-                  >
-                    <span className="text-sm font-medium text-slate-600">
-                      {cameraStarting ? "Starting camera..." : "Tap to Start Camera"}
-                    </span>
-                  </div>
-                ) : null}
-              </div>
-              <p className="mt-2 text-center text-xs text-slate-500">
-                Point camera at a QR code
-              </p>
-              <div className="mt-3 text-center">
-                <button
-                  className="text-xs text-indigo-600 hover:underline"
-                  onClick={() => { try { scannerRef.current?.stop(); } catch { } setShowManualEntry(true); }}
-                  type="button"
-                >
-                  Enter code manually
-                </button>
-              </div>
+
+            {/* Right column: manual identity-code entry */}
+            <div className="w-full lg:w-[400px] shrink-0 flex flex-col gap-3">
+              {scanResult && scanResult.data ? (
+                <div className="flex-1 flex flex-col justify-center items-center rounded-xl border-2 border-dashed border-[var(--c-border-light)] p-8 text-center bg-[var(--c-bg-slate-50 dark:bg-zinc-800/30)]">
+                  <p className="text-sm text-slate-500">USER Profile card</p>
+                  <p className="text-[10px] text-slate-400 mt-1">Scanned user profile appears here</p>
+                </div>
+              ) : scanManualPane}
             </div>
-          )}
+          </div>
         </div>
       ) : null}
 
@@ -1137,7 +1232,13 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
                   {entryLogs.map((log) => (
                     <tr key={log.id} className="border-b border-[var(--c-border-light)] text-slate-700">
                       <td className="px-3 py-2.5">
-                        {(log.user as any)?.name ? String((log.user as any).name) : "Visitor"}
+                        {(log.user as any)?.name
+                          ? String((log.user as any).name)
+                          : (log.visitorPass as any)?.visitorName
+                            ? String((log.visitorPass as any).visitorName)
+                            : (log.candidate as any)?.firstName
+                              ? `${String((log.candidate as any).firstName)} ${String((log.candidate as any).lastName ?? "")}`.trim()
+                              : "Visitor"}
                       </td>
                       <td className="px-3 py-2.5">
                         <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${log.type === "entry" ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"}`}>
@@ -1679,6 +1780,21 @@ export function SecurityTab({ company, showToast }: { company: AnyRecord | null;
           </div>
         </div>
       ) : null}
+
+      {/* Verify Pass (in-app modal; /verify-pass page shares the same card) */}
+      <Modal
+        open={showVerifyPassModal}
+        onClose={() => setShowVerifyPassModal(false)}
+        title="Verify Pass"
+        description="Enter a candidate guest pass ID to verify access."
+        footer={
+          <ActionButton variant="secondary" onClick={() => setShowVerifyPassModal(false)}>
+            Close
+          </ActionButton>
+        }
+      >
+        <VerifyPassCard />
+      </Modal>
     </section>
   );
 }

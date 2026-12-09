@@ -18,7 +18,7 @@ export async function POST() {
 
   const user = await User.findById(userId).select("company");
   const company = user?.company
-    ? await Company.findById(user.company).select("timeZone compactionAutoDeliver")
+    ? await Company.findById(user.company).select("timeZone minWorkHours compactionAutoDeliver")
     : null;
 
   // Resolve "today" in the company's timezone so it matches how EOD/EOW
@@ -35,6 +35,10 @@ export async function POST() {
   }
 
   attendance.checkOut = new Date();
+  // Worked time beyond the policy minimum counts as overtime for the day.
+  const workedMs = attendance.checkOut.getTime() - new Date(attendance.checkIn).getTime();
+  const minWorkHours = Math.max(1, Number(company?.minWorkHours ?? 8));
+  attendance.overtimeMinutes = Math.max(0, Math.round(((workedMs / 3600000) - minWorkHours) * 60));
   await attendance.save();
 
   // Draft generation runs after the checkout response. A failure here can never
