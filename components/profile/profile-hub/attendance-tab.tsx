@@ -744,37 +744,63 @@ export function AttendanceTab({
             )}
             {(wfhCheckInMode === "all-day" || isTodayWfh) && (
               todayAttendance && !todayAttendance.checkOut ? (
-                <ActionButton
-                  variant="primary"
-                  disabled={isCheckingIn}
-                  onClick={handleCheckOut}
-                  title="Check out for today"
-                >
-                  {isCheckingIn ? "Processing..." : "Check Out"}
-                </ActionButton>
+                <div className="flex gap-2">
+                  <ActionButton
+                    variant="primary"
+                    disabled={isCheckingIn}
+                    onClick={handleCheckOut}
+                    title="Check out for today"
+                  >
+                    {isCheckingIn ? "Processing..." : "Check Out"}
+                  </ActionButton>
+                  <ActionButton
+                    variant="secondary"
+                    disabled={isCheckingIn}
+                    onClick={handleCheckOut}
+                    title="Overtime check-out"
+                  >
+                    {isCheckingIn ? "Processing..." : "Overtime Out"}
+                  </ActionButton>
+                </div>
               ) : (!todayAttendance && !isHoliday(todayDate.getDate())) ? (
-                <ActionButton
-                  variant="approve"
-                  disabled={isCheckingIn || todayLeave || weekendCheckInBlocked}
-                  onClick={handleCheckIn}
-                  title={
-                    todayLeave
-                      ? "Today is approved leave, check-in disabled."
-                      : isHoliday(todayDate.getDate())
-                        ? "Today is a holiday, check-in disabled."
+                <div className="flex gap-2">
+                  <ActionButton
+                    variant="approve"
+                    disabled={isCheckingIn || todayLeave || weekendCheckInBlocked}
+                    onClick={handleCheckIn}
+                    title={
+                      todayLeave
+                        ? "Today is approved leave, check-in disabled."
+                        : isHoliday(todayDate.getDate())
+                          ? "Today is a holiday, check-in disabled."
+                          : weekendCheckInBlocked
+                            ? "Today is a weekend (day off), check-in disabled."
+                            : "Check in for today."
+                    }
+                  >
+                    {isCheckingIn
+                      ? "Checking..."
+                      : todayLeave
+                        ? "On Leave"
                         : weekendCheckInBlocked
-                          ? "Today is a weekend (day off), check-in disabled."
-                          : "Check in for today."
-                  }
-                >
-                  {isCheckingIn
-                    ? "Checking..."
-                    : todayLeave
-                      ? "On Leave"
-                      : weekendCheckInBlocked
-                        ? "Day Off"
-                        : "Check In"}
-                </ActionButton>
+                          ? "Day Off"
+                          : "Check In"}
+                  </ActionButton>
+                  <ActionButton
+                    variant="secondary"
+                    disabled={isCheckingIn || todayLeave || weekendCheckInBlocked}
+                    onClick={handleCheckIn}
+                    title="Overtime check-in"
+                  >
+                    {isCheckingIn
+                      ? "Checking..."
+                      : todayLeave
+                        ? "On Leave"
+                        : weekendCheckInBlocked
+                          ? "Day Off"
+                          : "Overtime In"}
+                  </ActionButton>
+                </div>
               ) : null
             )}
           </div>

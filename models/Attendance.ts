@@ -7,6 +7,9 @@ const AttendanceSchema = new Schema(
     checkIn: { type: Date, default: Date.now },
     checkOut: { type: Date },
     status: { type: String, enum: ["present", "leave"], default: "present" },
+    // Overtime accrued for this day: worked hours beyond the policy minimum
+    // (company minWorkHours) once a check-out is recorded.
+    overtimeMinutes: { type: Number, default: 0 },
   },
   { timestamps: true }
 );

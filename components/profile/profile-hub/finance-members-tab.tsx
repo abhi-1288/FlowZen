@@ -676,11 +676,18 @@ export function FinanceMembersView({
                 const diff = new Date(dayModal.checkOutTime).getTime() - new Date(dayModal.checkInTime).getTime();
                 const mins = Math.round(diff / 60000);
                 const display = mins < 60 ? `${mins} min` : `${(mins / 60).toFixed(1).replace(/\.0$/, '')} hrs`;
+                const overtimeHrs = Math.max(0, diff / 3600000 - minWorkHours);
                 return (
-                  <div className="flex justify-between items-center rounded-xl bg-emerald-50 px-4 py-3 border border-emerald-100">
-                    <span className="font-semibold text-emerald-800">Hours</span>
-                    <span className="font-medium text-emerald-900">{display}</span>
-                  </div>
+                  <>
+                    <div className="flex justify-between items-center rounded-xl bg-emerald-50 px-4 py-3 border border-emerald-100">
+                      <span className="font-semibold text-emerald-800">Hours</span>
+                      <span className="font-medium text-emerald-900">{display}</span>
+                    </div>
+                    <div className="flex justify-between items-center rounded-xl bg-amber-50 px-4 py-3 border border-amber-100">
+                      <span className="font-semibold text-amber-800">Overtime</span>
+                      <span className="font-medium text-amber-900">{overtimeHrs > 0 ? Math.round(overtimeHrs * 60) + " min" : "No overtime"}</span>
+                    </div>
+                  </>
                 );
               })() : null}
               {!dayModal.checkIn && !dayModal.checkOut && !dayModal.leave && !dayModal.holiday && !dayModal.absent && !dayModal.halfDay && !dayModal.notJoined && !dayModal.wfh ? (

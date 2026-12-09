@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import { signOut, useSession } from "next-auth/react";
 import { apiFetch } from "@/lib/client-utils";
 import { CodePanel, JoinPanel } from "./admin-tabs";
@@ -25,7 +25,7 @@ import dynamic from "next/dynamic";
 
 const IdCardModal = dynamic(
   () => import("./id-card-modal").then((mod) => mod.IdCardModal),
-  { ssr: false },
+  { ssr: false, loading: () => null }
 );
 
 export function ProfileTab({
@@ -97,6 +97,10 @@ export function ProfileTab({
     return memberId !== profileId;
   }).length;
   const canUseEmptyCompanyControls = role === "admin" && Boolean(company) && approvedMembersBesidesAdmin === 0;
+
+  const preloadIdCardModal = useCallback(() => {
+    void import("./id-card-modal").then((mod) => mod.IdCardModal);
+  }, []);
 
   const setup = useSetupWizard(profile, showToast, refresh);
 
@@ -307,6 +311,8 @@ export function ProfileTab({
           </div>
           <button
             className="neu-btn neu-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-medium"
+            onMouseEnter={preloadIdCardModal}
+            onFocus={preloadIdCardModal}
             onClick={() => setShowIdCardModal(true)}
             type="button"
           >

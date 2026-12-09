@@ -5,6 +5,7 @@ import { User } from "@/models/User";
 import { actingRoleForRequest } from "@/lib/delegation-access";
 import { VisitorPass } from "@/models/VisitorPass";
 import { EntryLog } from "@/models/EntryLog";
+import { Attendance } from "@/models/Attendance";
 import { ATSInterview } from "@/models/ATSInterview";
 import { findCandidateByToken, findInterviewPassByCode } from "@/lib/candidate-portal";
 
@@ -84,7 +85,7 @@ export async function POST(request: Request) {
   const employee = await User.findOne({
     company: actor.company,
     companyIdentityCode: { $regex: codeRegex },
-  }).select("name email role companyStatus avatarUrl phone emergencyContact bloodGroup regionLabel").lean() as Record<string, unknown> | null;
+  }).select("name email role companyStatus avatarUrl phone emergencyContact bloodGroup regionLabel companyIdentityCode").lean() as Record<string, unknown> | null;
 
   if (employee) {
     // Check if there's an active entry today (entry without exit after it)
@@ -109,6 +110,11 @@ export async function POST(request: Request) {
       hasActiveEntry = !exitAfter;
     }
 
+    const attendance = await Attendance.findOne({
+      user: employee._id,
+      checkIn: { $gte: todayStart, $lt: todayEnd },
+    }).sort({ checkIn: -1 }).lean() as Record<string, unknown> | null;
+
     return NextResponse.json({
       type: "employee",
       hasActiveEntry,
@@ -123,6 +129,10 @@ export async function POST(request: Request) {
         emergencyContact: employee.emergencyContact,
         bloodGroup: employee.bloodGroup,
         regionLabel: employee.regionLabel,
+        companyIdentityCode: employee.companyIdentityCode ?? null,
+        checkIn: attendance?.checkIn ?? null,
+        checkOut: attendance?.checkOut ?? null,
+        overtimeMinutes: Number(attendance?.overtimeMinutes ?? 0),
       },
     });
   }
